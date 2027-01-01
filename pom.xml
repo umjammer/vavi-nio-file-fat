@@ -8,7 +8,7 @@
 
   <groupId>vavi</groupId>
   <artifactId>vavi-nio-file-fat</artifactId>
-  <version>1.0.11</version>
+  <version>1.0.12</version>
 
   <name>java nio file FAT SPI</name>
   <organization>
@@ -144,7 +144,7 @@
     <dependency>
       <groupId>com.github.umjammer</groupId>
       <artifactId>vavi-commons</artifactId>
-      <version>1.1.25</version>
+      <version>1.1.27</version>
     </dependency>
     <dependency>
       <groupId>com.github.umjammer</groupId> <!-- vavi / com.github.umjammer -->
