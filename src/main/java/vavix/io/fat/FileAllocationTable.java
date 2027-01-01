@@ -18,9 +18,7 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.StringTokenizer;
@@ -112,8 +110,8 @@ public class FileAllocationTable implements Serializable {
 
     /** */
     public void setFatNumber(int fatNumber) {
-        if (fat instanceof FatType) {
-            ((FatType) fat).setFatNumber(fatNumber);
+        if (fat instanceof DiskFat) {
+            ((DiskFat) fat).setFatNumber(fatNumber);
         } else {
             throw new UnsupportedOperationException("current fat does not support the fat number: " + fatNumber);
         }
@@ -158,8 +156,8 @@ public class FileAllocationTable implements Serializable {
         }
     }
 
-    /** &gt;path, directory&lt; */
-    private static final Map<String, DirectoryEntry> entriesMap = new HashMap<>();
+    /** cache, sub directories are cached by {@link #fillEntries(DirectoryEntry)} */
+    private transient DirectoryEntry root;
 
     /**
      * The entry point.
@@ -172,17 +170,11 @@ public class FileAllocationTable implements Serializable {
         }
         path = path.replaceFirst("\\\\$", "");
 logger.log(Level.TRACE, "**** path: [" + path + "]");
-        DirectoryEntry directory = entriesMap.get(path);
-        if (directory != null) {
-            return directory;
-        } else {
-            directory = entriesMap.get("");
-            if (directory == null) {
-                directory = new DirectoryEntryImpl.RootDosDirectoryEntry(getDirectoryEntry(bpb.getStartClusterOfRootDirectory()));
-logger.log(Level.TRACE, "**** directory: \\ (" + bpb.getStartClusterOfRootDirectory() + "): " + directory.entries());
-                entriesMap.put("", directory);
-            }
+        if (root == null) {
+            root = new DirectoryEntryImpl.RootDosDirectoryEntry(getDirectoryEntry(bpb.getStartClusterOfRootDirectory()));
+logger.log(Level.TRACE, "**** directory: \\ (" + bpb.getStartClusterOfRootDirectory() + "): " + root.entries());
         }
+        DirectoryEntry directory = root;
         if (path.isEmpty()) {
 logger.log(Level.TRACE, "<<<<<<<<<<<: \\: " + directory.entries());
             return directory;
@@ -195,7 +187,6 @@ logger.log(Level.TRACE, "**** directory: [" + dirName + "]: " + directory);
             if (directory != null) {
                 fillEntries(directory);
 logger.log(Level.TRACE, "**** directory: " + directory + " (" + directory.getStartCluster() + "): " + directory.entries());
-                entriesMap.put(path + "\\" + dirName, directory);
             } else {
                 throw new IllegalArgumentException("no such directory: " + dirName);
             }
@@ -254,6 +245,8 @@ if (clusters.length > 2) {
                             LongNameFileEntry fileEntry = new LongNameFileEntry(ledi);
 //logger.log(Level.TRACE, StringUtil.paramString(fileEntry));
                             temporaryLongNames.add(fileEntry);
+                        } else if ((attributeByte & 0x08) != 0) { // volume label
+                            temporaryLongNames.clear();
                         } else {
                             FileEntry fileEntry = new FileEntryImpl(ledi);
 //logger.log(Level.TRACE, StringUtil.paramString(fileEntry));
@@ -289,35 +282,32 @@ logger.log(Level.DEBUG, "bps: " + bps);
         bpb = new ATBiosParameterBlock();
         Serdes.Util.deserialize(new ByteArrayInputStream(bytes), bpb);
 logger.log(Level.DEBUG, "bpb: " + bpb);
-        fat = bpb.getFatType();
+        fat = new DiskFat(io, bpb);
 logger.log(Level.DEBUG, "fat: " + fat);
-        ((FatType) fat).setRuntimeContext(io, bpb);
     }
 
     /** constructor */
     public FileAllocationTable(IOSource io, BiosParameterBlock bpb) throws IOException {
         this.io = io;
         this.bpb = bpb;
-        fat = bpb.getFatType();
+        fat = new DiskFat(io, bpb);
 logger.log(Level.DEBUG, "fat: " + fat);
-        ((FatType) fat).setRuntimeContext(io, bpb);
     }
 
     /** get contents of the entry */
     public InputStream getInputStream(FileEntry entry) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        int bytesPerCluster = bpb.getSectorsPerCluster() * bpb.getBytesPerSector();
-        byte[] buf = new byte[bytesPerCluster];
-        Integer[] clusterChain = fat.getClusterChain(entry.getStartCluster());
-        for (int cluster : clusterChain) {
-            int l = readCluster(buf, cluster);
-//if (cluster == clusterChain[0]) {
-// logger.log(Level.DEBUG, "start cluster: " + cluster + " = sector: " + bpb.toSector(cluster) + ", " + + l + " bytes\n" + StringUtil.getDump(buf, 64));
-//}
-            if (cluster == clusterChain[clusterChain.length - 1]) {
-                l = (int) (entry.length() % bytesPerCluster);
+        long rest = entry.length();
+        if (rest > 0) { // an empty file has no cluster
+            byte[] buf = new byte[bpb.getSectorsPerCluster() * bpb.getBytesPerSector()];
+            for (int cluster : fat.getClusterChain(entry.getStartCluster())) {
+                int l = (int) Math.min(readCluster(buf, cluster), rest);
+                baos.write(buf, 0, l);
+                rest -= l;
+                if (rest == 0) {
+                    break;
+                }
             }
-            baos.write(buf, 0, l);
         }
         return new ByteArrayInputStream(baos.toByteArray());
     }
